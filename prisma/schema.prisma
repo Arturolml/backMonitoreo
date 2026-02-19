@@ -1,0 +1,142 @@
+// prisma/schema.prisma
+
+datasource db {
+  provider = "postgresql" // Recomendado para manejar grandes volúmenes de datos
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// --- ENUMS ---
+
+enum Role {
+  ADMIN      // Da de alta a médicos y enfermeros
+  DOCTOR     // Crea pacientes y evaluaciones
+  NURSE      // Monitorea y atiende alertas
+  PATIENT    // Usuario de la ortesis
+}
+
+enum AlertStatus {
+  PENDING    // Alerta disparada sin revisar
+  REVIEWED   // Vista por personal médico
+  RESOLVED   // Caso cerrado con acción tomada
+}
+
+// --- MODELOS DE USUARIO ---
+
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  password          String    
+  
+  // Nombre Desglosado
+  firstName         String
+  lastNamePaternal  String
+  lastNameMaternal  String?   // Opcional
+  
+  // Identificación única (México)
+  curp              String?   @unique 
+  
+  role              Role      @default(PATIENT)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // --- RELACIONES JERÁRQUICAS ---
+  
+  // Médicos: Relación con sus pacientes
+  patientsAsDoctor  User[]    @relation("DoctorToPatient")
+  myDoctor          User?     @relation("DoctorToPatient", fields: [myDoctorId], references: [id])
+  myDoctorId        String?
+
+  // Enfermeros: Relación Muchos a Muchos con pacientes monitoreados
+  monitoredPatients User[]    @relation("NurseToPatient")
+  myNurses          User[]    @relation("NurseToPatient")
+
+  // --- DATOS DEL PACIENTE ---
+  devices           Device[]         // Ortesis vinculadas
+  healthReadings    HealthReading[]  // Telemetría del ESP32
+  medicalHistory    Evaluation[]     // Consultas y notas físicas
+  thresholds        HealthThreshold? // Rangos personalizados de salud
+  alerts            Alert[]          // Historial de incidentes
+}
+
+// --- HARDWARE (ESP32) ---
+
+model Device {
+  id           String   @id @default(cuid())
+  deviceId     String   @unique // MAC Address o ID único del chip
+  model        String   @default("ESP32-Ortesis-V1")
+  placement    String?  // Ej: "Rodilla Derecha", "Muñeca Izquierda"
+  batteryLevel Int?     // Nivel de carga del 0 al 100
+  isActive     Boolean  @default(true)
+  lastSync     DateTime @updatedAt
+  
+  owner        User     @relation(fields: [ownerId], references: [id])
+  ownerId      String
+}
+
+// --- TELEMETRÍA Y ALERTAS ---
+
+model HealthReading {
+  id              BigInt   @id @default(autoincrement())
+  bloodOxygen     Float    // SpO2
+  heartRate       Int      // BPM
+  bodyTemperature Float    // °C
+  ambientHumidity Float    // % (Humedad en la ortesis)
+  timestamp       DateTime @default(now())
+  
+  // Metadata para analítica
+  isAnomaly       Boolean  @default(false)
+
+  patient         User     @relation(fields: [patientId], references: [id])
+  patientId       String
+
+  @@index([patientId, timestamp(sort: Desc)])
+}
+
+model HealthThreshold {
+  id                String @id @default(cuid())
+  // Valores mínimos y máximos para disparar alertas
+  minOxygen         Float  @default(90.0)
+  maxHeartRate      Int    @default(100)
+  minHeartRate      Int    @default(50)
+  maxBodyTemp       Float  @default(37.8)
+  
+  patient           User   @relation(fields: [patientId], references: [id])
+  patientId         String @unique
+}
+
+model Alert {
+  id              String      @id @default(cuid())
+  type            String      // Ej: "TAQUICARDIA", "HIPOXIA"
+  description     String      // Ej: "Ritmo cardiaco detectado en 115 BPM"
+  status          AlertStatus @default(PENDING)
+  createdAt       DateTime    @default(now())
+  
+  // Seguimiento médico
+  notes           String?     @db.Text 
+  resolvedBy      String?     // ID del médico/enfermero que atendió
+
+  patient         User        @relation(fields: [patientId], references: [id])
+  patientId       String
+}
+
+// --- HISTORIAL CLÍNICO (Aparte de los sensores) ---
+
+model Evaluation {
+  id            String   @id @default(cuid())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  diagnosis     String   @db.Text
+  observations  String?  @db.Text
+  prescription  String?  @db.Text // Receta o indicaciones
+  
+  patient       User     @relation(fields: [patientId], references: [id])
+  patientId     String
+  
+  evaluatorId   String   // ID del Doctor/Enfermero que firma
+  evaluatorName String   // Nombre para mostrar rápido en la App
+}
